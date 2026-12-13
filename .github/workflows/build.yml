@@ -17,32 +17,44 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Validate Termux script and package layout
+        shell: bash
         run: |
-          chmod 755 package/data/data/com.termux/files/usr/bin/git-upload
-          bash -n package/data/data/com.termux/files/usr/bin/git-upload
-          test -x package/data/data/com.termux/files/usr/bin/git-upload
+          set -euo pipefail
+          SCRIPT="package/data/data/com.termux/files/usr/bin/git-upload"
+          chmod 755 "$SCRIPT"
+          bash -n "$SCRIPT"
+          test -x "$SCRIPT"
           test -f package/DEBIAN/control
-          grep -q '^Version: 1.0.1$' package/DEBIAN/control
+          grep -q '^Version: 1.0.2$' package/DEBIAN/control
+          grep -q '^Depends: .*git' package/DEBIAN/control
 
-      - name: Build Termux Debian package
+      - name: Build and verify Termux Debian package
+        shell: bash
         run: |
-          mkdir -p package-build/DEBIAN package-build/data
-          cp -a package/DEBIAN/. package-build/DEBIAN/
-          cp -a package/data/. package-build/data/
-          dpkg-deb --build package-build git-upload_1.0.1_all.deb
-          dpkg-deb --info git-upload_1.0.1_all.deb
-          dpkg-deb --contents git-upload_1.0.1_all.deb | tee package-contents.txt
-          grep -q './data/data/com.termux/files/usr/bin/git-upload' package-contents.txt
-          if grep -q './usr/bin/git-upload' package-contents.txt; then
+          set -euo pipefail
+          PKG_DIR="$RUNNER_TEMP/git-upload-package"
+          DEB="$GITHUB_WORKSPACE/git-upload_1.0.2_all.deb"
+          mkdir -p "$PKG_DIR/DEBIAN"
+          cp -a package/DEBIAN/. "$PKG_DIR/DEBIAN/"
+          mkdir -p "$PKG_DIR/data"
+          cp -a package/data/. "$PKG_DIR/data/"
+          chmod 755 "$PKG_DIR/data/data/com.termux/files/usr/bin/git-upload"
+          dpkg-deb --build --root-owner-group "$PKG_DIR" "$DEB"
+          dpkg-deb --info "$DEB"
+          dpkg-deb --contents "$DEB" > "$RUNNER_TEMP/package-contents.txt"
+          grep -Fq './data/data/com.termux/files/usr/bin/git-upload' "$RUNNER_TEMP/package-contents.txt"
+          if grep -Fq './usr/bin/git-upload' "$RUNNER_TEMP/package-contents.txt"; then
             echo "Unexpected host /usr path found in Termux package."
             false
           fi
+          test "$(dpkg-deb -f "$DEB" Version)" = "1.0.2"
+          test "$(dpkg-deb -f "$DEB" Architecture)" = "all"
 
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
         with:
           name: git-upload-deb
-          path: git-upload_1.0.1_all.deb
+          path: git-upload_1.0.2_all.deb
           if-no-files-found: error
           retention-days: 90
 
@@ -50,4 +62,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: git-upload_1.0.1_all.deb
+          files: git-upload_1.0.2_all.deb

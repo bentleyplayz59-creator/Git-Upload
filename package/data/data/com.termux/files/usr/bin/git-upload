@@ -1,25 +1,17 @@
 #!/data/data/com.termux/files/usr/bin/bash
 
 usage() {
-    cat <<'HELP'
-Git Upload 1.0.1
-Usage: git-upload [filepath] [unzip|no] [repo-url] [destination]
-Destination is optional; omitted means repository root.
-Examples:
-  git-upload ~/storage/downloads/Archive.zip unzip https://github.com/OWNER/REPO assets/winter
-  git-upload ~/storage/downloads/MyFolder no https://github.com/OWNER/REPO
-HELP
+    printf '%s\n' 'Usage: git-upload [filepath] [unzip|no] [repo-url] [destination]'
 }
 
 cleanup_temp() {
-    if [ -n "$TEMP_DIR" ] && [ -d "$TEMP_DIR" ]; then
+    if [ -n "${TEMP_DIR:-}" ] && [ -d "$TEMP_DIR" ]; then
         rm -rf "$TEMP_DIR"
     fi
 }
 
 parse_repo_url() {
-    local URL="$1"
-    URL="${URL%.git}"
+    local URL="${1%.git}"
     case "$URL" in
         https://github.com/*/*)
             local PART="${URL#https://github.com/}"
@@ -27,63 +19,89 @@ parse_repo_url() {
             REPO="${PART#*/}"
             ;;
         *)
-            echo "Invalid repository URL. Use https://github.com/OWNER/REPO"
             return 1
             ;;
     esac
     case "$OWNER/$REPO" in
         */*/*|/*|*/|*' '*)
-            echo "Invalid repository owner or name."
             return 1
             ;;
     esac
     return 0
 }
 
-upload_file() {
-    local FILE="$1"
-    local REL="$2"
-    local REMOTE_PATH=""
-    local SHA=""
-    local RESULT=""
-    local API_PATH=""
-
+remote_path_for() {
     if [ -n "$DEST" ]; then
-        REMOTE_PATH="$DEST/$REL"
+        printf '%s/%s' "$DEST" "$1"
     else
-        REMOTE_PATH="$REL"
+        printf '%s' "$1"
     fi
-    API_PATH="repos/$OWNER/$REPO/contents/$REMOTE_PATH"
-    SHA="$(gh api "$API_PATH?ref=$BRANCH" --jq '.sha' 2>/dev/null)"
+}
 
-    echo "Uploading: $REMOTE_PATH"
+verify_remote_file() {
+    local FILE="$1"
+    local REMOTE_PATH="$2"
+    local LOCAL_SHA
+    local REMOTE_SHA
+    LOCAL_SHA="$(git hash-object "$FILE" 2>/dev/null)" || return 1
+    REMOTE_SHA="$(gh api "repos/$OWNER/$REPO/contents/$REMOTE_PATH?ref=$BRANCH" --jq '.sha' 2>/dev/null)" || return 1
+    [ -n "$LOCAL_SHA" ] && [ "$LOCAL_SHA" = "$REMOTE_SHA" ]
+}
+
+contents_api_upload() {
+    local FILE="$1"
+    local REMOTE_PATH="$2"
+    local API_PATH="repos/$OWNER/$REPO/contents/$REMOTE_PATH"
+    local SHA=""
+    local B64=""
+    local PAYLOAD=""
+
+    SHA="$(gh api "$API_PATH?ref=$BRANCH" --jq '.sha' 2>/dev/null || true)"
+    B64="$(base64 "$FILE" 2>/dev/null | tr -d '\n')" || return 1
+    [ -n "$B64" ] || return 1
+
     if [ -n "$SHA" ]; then
-        if RESULT="$(jq -n --rawfile raw "$FILE" \
-            --arg message "Git Upload: update $REMOTE_PATH" \
-            --arg branch "$BRANCH" --arg sha "$SHA" \
-            '{message:$message, content:($raw|@base64), branch:$branch, sha:$sha}' |
-            gh api --method PUT "$API_PATH" --input - 2>&1)"; then
-            UPLOADED=$((UPLOADED + 1))
-            echo "SUCCESS ($UPLOADED/$TOTAL)"
-        else
-            FAILED=$((FAILED + 1))
-            echo "FAILED: $REMOTE_PATH"
-            echo "$RESULT"
-        fi
+        PAYLOAD="$(jq -n --arg message "Git Upload: update $REMOTE_PATH" --arg content "$B64" --arg branch "$BRANCH" --arg sha "$SHA" '{message:$message,content:$content,branch:$branch,sha:$sha}')" || return 1
     else
-        if RESULT="$(jq -n --rawfile raw "$FILE" \
-            --arg message "Git Upload: add $REMOTE_PATH" \
-            --arg branch "$BRANCH" \
-            '{message:$message, content:($raw|@base64), branch:$branch}' |
-            gh api --method PUT "$API_PATH" --input - 2>&1)"; then
-            UPLOADED=$((UPLOADED + 1))
-            echo "SUCCESS ($UPLOADED/$TOTAL)"
-        else
-            FAILED=$((FAILED + 1))
-            echo "FAILED: $REMOTE_PATH"
-            echo "$RESULT"
-        fi
+        PAYLOAD="$(jq -n --arg message "Git Upload: add $REMOTE_PATH" --arg content "$B64" --arg branch "$BRANCH" '{message:$message,content:$content,branch:$branch}')" || return 1
     fi
+
+    printf '%s' "$PAYLOAD" | gh api --method PUT "$API_PATH" --input - >/dev/null 2>&1 || return 1
+    verify_remote_file "$FILE" "$REMOTE_PATH"
+}
+
+fallback_git_upload() {
+    local CLONE_DIR="$TEMP_DIR/fallback-repo"
+    local INDEX=0
+    local FILE=""
+    local REMOTE_PATH=""
+    local TARGET=""
+
+    gh repo clone "$OWNER/$REPO" "$CLONE_DIR" -- --branch "$BRANCH" >/dev/null 2>&1 || return 1
+    git -C "$CLONE_DIR" config user.name "Git Upload"
+    git -C "$CLONE_DIR" config user.email "git-upload@users.noreply.github.com"
+
+    for INDEX in "${!FAILED_FILES[@]}"; do
+        FILE="${FAILED_FILES[$INDEX]}"
+        REMOTE_PATH="${FAILED_PATHS[$INDEX]}"
+        TARGET="$CLONE_DIR/$REMOTE_PATH"
+        mkdir -p "$(dirname "$TARGET")" >/dev/null 2>&1 || return 1
+        cp -f "$FILE" "$TARGET" >/dev/null 2>&1 || return 1
+        git -C "$CLONE_DIR" add -- "$REMOTE_PATH" >/dev/null 2>&1 || return 1
+    done
+
+    git -C "$CLONE_DIR" diff --cached --quiet >/dev/null 2>&1 && return 1
+    git -C "$CLONE_DIR" commit -m "Git Upload: fallback upload" >/dev/null 2>&1 || return 1
+    git -C "$CLONE_DIR" push origin "$BRANCH" >/dev/null 2>&1 || return 1
+
+    for INDEX in "${!FAILED_FILES[@]}"; do
+        FILE="${FAILED_FILES[$INDEX]}"
+        REMOTE_PATH="${FAILED_PATHS[$INDEX]}"
+        if verify_remote_file "$FILE" "$REMOTE_PATH"; then
+            RESULTS[$INDEX]=1
+        fi
+    done
+    return 0
 }
 
 main() {
@@ -94,111 +112,99 @@ main() {
 
     SOURCE="$1"
     MODE="$2"
-    local REPO_URL="$3"
+    REPO_URL="$3"
     DEST="${4:-}"
 
     if [ "$MODE" != "unzip" ] && [ "$MODE" != "no" ]; then
-        echo "The second argument must be unzip or no."
         usage
         return 2
     fi
-    if [ ! -e "$SOURCE" ]; then
-        echo "File or folder not found: $SOURCE"
-        return 1
-    fi
-
+    [ -e "$SOURCE" ] || return 1
     if [ -n "$DEST" ]; then
         DEST="${DEST#/}"
         DEST="${DEST%/}"
         case "$DEST" in
-            ..|../*|*/../*|*/..)
-                echo "Destination cannot contain parent-directory traversal."
-                return 2
-                ;;
-        esac
-        case "$DEST" in
-            *'//'*)
-                echo "Destination must be a normal repository-relative path."
-                return 2
-                ;;
+            ..|../*|*/../*|*/..|*'//'*) return 2 ;;
         esac
     fi
+    parse_repo_url "$REPO_URL" || return 2
+    gh auth status >/dev/null 2>&1 || return 1
+    command -v jq >/dev/null 2>&1 || return 1
+    command -v git >/dev/null 2>&1 || return 1
+    command -v base64 >/dev/null 2>&1 || return 1
 
-    if ! parse_repo_url "$REPO_URL"; then
-        return 2
-    fi
-
-    echo "Checking GitHub CLI authentication..."
-    if ! gh auth status >/dev/null 2>&1; then
-        echo "GitHub CLI authentication is unavailable. Nothing uploaded."
-        return 1
-    fi
-
-    BRANCH="$(gh api "repos/$OWNER/$REPO" --jq '.default_branch' 2>/dev/null)"
-    if [ -z "$BRANCH" ]; then
-        echo "Could not read the repository or its default branch."
-        return 1
-    fi
+    BRANCH="$(gh api "repos/$OWNER/$REPO" --jq '.default_branch' 2>/dev/null)" || return 1
+    [ -n "$BRANCH" ] || return 1
 
     if [ "$MODE" = "unzip" ]; then
-        if [ ! -f "$SOURCE" ]; then
-            echo "Unzip mode requires a ZIP archive file."
-            return 2
-        fi
-        if ! unzip -tq "$SOURCE" >/dev/null 2>&1; then
-            echo "ZIP integrity check failed. Original archive preserved."
-            return 1
-        fi
-        TEMP_DIR="$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/git-upload.XXXXXX")"
-        if [ -z "$TEMP_DIR" ] || ! unzip -oq "$SOURCE" -d "$TEMP_DIR"; then
-            echo "ZIP extraction failed. Original archive preserved."
+        [ -f "$SOURCE" ] || return 2
+        unzip -tq "$SOURCE" >/dev/null 2>&1 || return 1
+        TEMP_DIR="$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/git-upload.XXXXXX")" || return 1
+        unzip -oq "$SOURCE" -d "$TEMP_DIR" >/dev/null 2>&1 || {
             cleanup_temp
             return 1
-        fi
+        }
         UPLOAD_ROOT="$TEMP_DIR"
     elif [ -d "$SOURCE" ]; then
         UPLOAD_ROOT="$SOURCE"
+        TEMP_DIR="$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/git-upload.XXXXXX")" || return 1
     else
         UPLOAD_ROOT=""
+        TEMP_DIR="$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/git-upload.XXXXXX")" || return 1
     fi
+
+    local -a FILES=()
+    local -a REMOTE_PATHS=()
+    local -a FAILED_FILES=()
+    local -a FAILED_PATHS=()
+    local -a RESULTS=()
+    local FILE=""
+    local REL=""
+    local REMOTE_PATH=""
+    local INDEX=0
 
     if [ -n "$UPLOAD_ROOT" ]; then
-        local -a FILES=()
         mapfile -d '' FILES < <(find "$UPLOAD_ROOT" -type f -print0)
-        TOTAL="${#FILES[@]}"
-        if [ "$TOTAL" -eq 0 ]; then
-            echo "No files found. Nothing uploaded."
+        [ "${#FILES[@]}" -gt 0 ] || {
             cleanup_temp
             return 1
-        fi
-        echo "Found $TOTAL files. Repository: $OWNER/$REPO"
-        if [ -n "$DEST" ]; then echo "Destination: $DEST/"; else echo "Destination: repository root"; fi
-        local FILE
-        local REL
+        }
         for FILE in "${FILES[@]}"; do
             REL="${FILE#"$UPLOAD_ROOT"/}"
-            upload_file "$FILE" "$REL"
+            REMOTE_PATH="$(remote_path_for "$REL")"
+            REMOTE_PATHS+=("$REMOTE_PATH")
         done
     else
-        TOTAL=1
-        echo "Repository: $OWNER/$REPO"
-        if [ -n "$DEST" ]; then echo "Destination: $DEST/"; else echo "Destination: repository root"; fi
-        upload_file "$SOURCE" "$(basename "$SOURCE")"
+        FILES=("$SOURCE")
+        REMOTE_PATHS=("$(remote_path_for "$(basename "$SOURCE")")")
     fi
 
-    cleanup_temp
-    echo
-    echo "Upload summary: $UPLOADED uploaded; $FAILED failed."
-    if [ "$FAILED" -eq 0 ] && [ "$UPLOADED" -eq "$TOTAL" ]; then
-        echo "All files uploaded successfully."
-        if [ "$MODE" = "unzip" ]; then
-            rm -f "$SOURCE"
-            echo "Source ZIP deleted after successful upload."
+    for INDEX in "${!FILES[@]}"; do
+        FILE="${FILES[$INDEX]}"
+        REMOTE_PATH="${REMOTE_PATHS[$INDEX]}"
+        if contents_api_upload "$FILE" "$REMOTE_PATH"; then
+            RESULTS[$INDEX]=1
+        else
+            FAILED_FILES+=("$FILE")
+            FAILED_PATHS+=("$REMOTE_PATH")
+            RESULTS[$INDEX]=0
         fi
-        return 0
+    done
+
+    if [ "${#FAILED_FILES[@]}" -gt 0 ]; then
+        fallback_git_upload >/dev/null 2>&1 || true
     fi
-    echo "Upload incomplete. Original source preserved."
-    return 1
+
+    for INDEX in "${!FILES[@]}"; do
+        if [ "${RESULTS[$INDEX]:-0}" -eq 1 ]; then
+            printf 'PUT: %s\n' "${REMOTE_PATHS[$INDEX]}"
+        else
+            printf 'NOT PUT: %s\n' "${REMOTE_PATHS[$INDEX]}"
+        fi
+    done
+
+    cleanup_temp
+    return 0
 }
 
 OWNER=""
@@ -209,7 +215,4 @@ SOURCE=""
 MODE=""
 TEMP_DIR=""
 UPLOAD_ROOT=""
-UPLOADED=0
-FAILED=0
-TOTAL=0
 main "$@"
