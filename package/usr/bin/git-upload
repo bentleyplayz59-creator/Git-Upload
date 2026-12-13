@@ -1,0 +1,212 @@
+#!/data/data/com.termux/files/usr/bin/bash
+
+usage() {
+    cat <<'HELP'
+Git Upload 1.0.0
+Usage: git-upload [filepath] [unzip|no] [repo-url] [destination]
+Destination is optional; omitted means repository root.
+Examples:
+  git-upload ~/storage/downloads/Archive.zip unzip https://github.com/OWNER/REPO assets/winter
+  git-upload ~/storage/downloads/MyFolder no https://github.com/OWNER/REPO
+HELP
+}
+
+cleanup_temp() {
+    if [ -n "$TEMP_DIR" ] && [ -d "$TEMP_DIR" ]; then
+        rm -rf "$TEMP_DIR"
+    fi
+}
+
+parse_repo_url() {
+    local URL="$1"
+    URL="\${URL%.git}"
+    case "$URL" in
+        https://github.com/*/*)
+            local PART="\${URL#https://github.com/}"
+            OWNER="\${PART%%/*}"
+            REPO="\${PART#*/}"
+            ;;
+        *)
+            echo "Invalid repository URL. Use https://github.com/OWNER/REPO"
+            return 1
+            ;;
+    esac
+    case "$OWNER/$REPO" in
+        */*/*|/*|*/|*' '*)
+            echo "Invalid repository owner or name."
+            return 1
+            ;;
+    esac
+    return 0
+}
+
+upload_file() {
+    local FILE="$1"
+    local REL="$2"
+    local REMOTE_PATH=""
+    local CONTENT=""
+    local SHA=""
+    local RESULT=""
+
+    if [ -n "$DEST" ]; then
+        REMOTE_PATH="$DEST/$REL"
+    else
+        REMOTE_PATH="$REL"
+    fi
+
+    CONTENT="$(base64 "$FILE" | tr -d '\n')"
+    SHA="$(gh api "repos/$OWNER/$REPO/contents/$REMOTE_PATH?ref=$BRANCH" --jq '.sha' 2>/dev/null)"
+
+    echo "Uploading: $REMOTE_PATH"
+    if [ -n "$SHA" ]; then
+        if RESULT="$(gh api --method PUT "repos/$OWNER/$REPO/contents/$REMOTE_PATH" \
+            -f message="Git Upload: update $REMOTE_PATH" \
+            -f content="$CONTENT" -f branch="$BRANCH" -f sha="$SHA" 2>&1)"; then
+            UPLOADED=$((UPLOADED + 1))
+            echo "Uploaded ($UPLOADED/$TOTAL)"
+        else
+            FAILED=$((FAILED + 1))
+            echo "FAILED: $REMOTE_PATH"
+            echo "$RESULT"
+        fi
+    else
+        if RESULT="$(gh api --method PUT "repos/$OWNER/$REPO/contents/$REMOTE_PATH" \
+            -f message="Git Upload: add $REMOTE_PATH" \
+            -f content="$CONTENT" -f branch="$BRANCH" 2>&1)"; then
+            UPLOADED=$((UPLOADED + 1))
+            echo "Uploaded ($UPLOADED/$TOTAL)"
+        else
+            FAILED=$((FAILED + 1))
+            echo "FAILED: $REMOTE_PATH"
+            echo "$RESULT"
+        fi
+    fi
+}
+
+main() {
+    if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
+        usage
+        return 2
+    fi
+
+    SOURCE="$1"
+    MODE="$2"
+    local REPO_URL="$3"
+    DEST="\${4:-}"
+
+    if [ "$MODE" != "unzip" ] && [ "$MODE" != "no" ]; then
+        echo "The second argument must be unzip or no."
+        usage
+        return 2
+    fi
+    if [ ! -e "$SOURCE" ]; then
+        echo "File or folder not found: $SOURCE"
+        return 1
+    fi
+
+    if [ -n "$DEST" ]; then
+        DEST="\${DEST#/}"
+        DEST="\${DEST%/}"
+        case "$DEST" in
+            ..|../*|*/../*|*/..)
+                echo "Destination cannot contain parent-directory traversal."
+                return 2
+                ;;
+        esac
+        case "$DEST" in
+            *'//'*)
+                echo "Destination must be a normal repository-relative path."
+                return 2
+                ;;
+        esac
+    fi
+
+    if ! parse_repo_url "$REPO_URL"; then
+        return 2
+    fi
+
+    echo "Checking GitHub CLI authentication..."
+    if ! gh auth status >/dev/null 2>&1; then
+        echo "GitHub CLI authentication is unavailable. Nothing uploaded."
+        return 1
+    fi
+
+    BRANCH="$(gh api "repos/$OWNER/$REPO" --jq '.default_branch' 2>/dev/null)"
+    if [ -z "$BRANCH" ]; then
+        echo "Could not read the repository or its default branch."
+        return 1
+    fi
+
+    if [ "$MODE" = "unzip" ]; then
+        if [ ! -f "$SOURCE" ]; then
+            echo "Unzip mode requires a ZIP archive file."
+            return 2
+        fi
+        if ! unzip -tq "$SOURCE" >/dev/null 2>&1; then
+            echo "ZIP integrity check failed. Original archive preserved."
+            return 1
+        fi
+        TEMP_DIR="$(mktemp -d "\${TMPDIR:-/data/data/com.termux/files/usr/tmp}/git-upload.XXXXXX")"
+        if [ -z "$TEMP_DIR" ] || ! unzip -oq "$SOURCE" -d "$TEMP_DIR"; then
+            echo "ZIP extraction failed. Original archive preserved."
+            cleanup_temp
+            return 1
+        fi
+        UPLOAD_ROOT="$TEMP_DIR"
+    elif [ -d "$SOURCE" ]; then
+        UPLOAD_ROOT="$SOURCE"
+    else
+        UPLOAD_ROOT=""
+    fi
+
+    if [ -n "$UPLOAD_ROOT" ]; then
+        local -a FILES=()
+        mapfile -d '' FILES < <(find "$UPLOAD_ROOT" -type f -print0)
+        TOTAL="\${#FILES[@]}"
+        if [ "$TOTAL" -eq 0 ]; then
+            echo "No files found. Nothing uploaded."
+            cleanup_temp
+            return 1
+        fi
+        echo "Found $TOTAL files. Repository: $OWNER/$REPO"
+        if [ -n "$DEST" ]; then echo "Destination: $DEST/"; else echo "Destination: repository root"; fi
+        local FILE
+        local REL
+        for FILE in "\${FILES[@]}"; do
+            REL="\${FILE#"$UPLOAD_ROOT"/}"
+            upload_file "$FILE" "$REL"
+        done
+    else
+        TOTAL=1
+        echo "Repository: $OWNER/$REPO"
+        if [ -n "$DEST" ]; then echo "Destination: $DEST/"; else echo "Destination: repository root"; fi
+        upload_file "$SOURCE" "$(basename "$SOURCE")"
+    fi
+
+    cleanup_temp
+    echo
+    echo "Upload summary: $UPLOADED uploaded; $FAILED failed."
+    if [ "$FAILED" -eq 0 ] && [ "$UPLOADED" -eq "$TOTAL" ]; then
+        echo "All files uploaded successfully."
+        if [ "$MODE" = "unzip" ]; then
+            rm -f "$SOURCE"
+            echo "Source ZIP deleted after successful upload."
+        fi
+        return 0
+    fi
+    echo "Upload incomplete. Original source preserved."
+    return 1
+}
+
+OWNER=""
+REPO=""
+BRANCH=""
+DEST=""
+SOURCE=""
+MODE=""
+TEMP_DIR=""
+UPLOAD_ROOT=""
+UPLOADED=0
+FAILED=0
+TOTAL=0
+main "$@"

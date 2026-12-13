@@ -1,0 +1,38 @@
+name: Build Git Upload package
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build Debian package
+        run: |
+          chmod 755 package/usr/bin/git-upload
+          dpkg-deb --build package git-upload_1.0.0_all.deb
+          dpkg-deb --info git-upload_1.0.0_all.deb
+          dpkg-deb --contents git-upload_1.0.0_all.deb
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: git-upload-deb
+          path: git-upload_1.0.0_all.deb
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: git-upload_1.0.0_all.deb
