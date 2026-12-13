@@ -18,6 +18,7 @@ jobs:
 
       - name: Validate Termux script and package layout
         run: |
+          chmod 755 package/data/data/com.termux/files/usr/bin/git-upload
           bash -n package/data/data/com.termux/files/usr/bin/git-upload
           test -x package/data/data/com.termux/files/usr/bin/git-upload
           test -f package/DEBIAN/control
@@ -25,10 +26,17 @@ jobs:
 
       - name: Build Termux Debian package
         run: |
-          dpkg-deb --build package git-upload_1.0.1_all.deb
+          mkdir -p package-build/DEBIAN package-build/data
+          cp -a package/DEBIAN/. package-build/DEBIAN/
+          cp -a package/data/. package-build/data/
+          dpkg-deb --build package-build git-upload_1.0.1_all.deb
           dpkg-deb --info git-upload_1.0.1_all.deb
           dpkg-deb --contents git-upload_1.0.1_all.deb | tee package-contents.txt
           grep -q './data/data/com.termux/files/usr/bin/git-upload' package-contents.txt
+          if grep -q './usr/bin/git-upload' package-contents.txt; then
+            echo "Unexpected host /usr path found in Termux package."
+            false
+          fi
 
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
