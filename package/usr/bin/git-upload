@@ -19,12 +19,12 @@ cleanup_temp() {
 
 parse_repo_url() {
     local URL="$1"
-    URL="\${URL%.git}"
+    URL="${URL%.git}"
     case "$URL" in
         https://github.com/*/*)
-            local PART="\${URL#https://github.com/}"
-            OWNER="\${PART%%/*}"
-            REPO="\${PART#*/}"
+            local PART="${URL#https://github.com/}"
+            OWNER="${PART%%/*}"
+            REPO="${PART#*/}"
             ;;
         *)
             echo "Invalid repository URL. Use https://github.com/OWNER/REPO"
@@ -92,7 +92,7 @@ main() {
     SOURCE="$1"
     MODE="$2"
     local REPO_URL="$3"
-    DEST="\${4:-}"
+    DEST="${4:-}"
 
     if [ "$MODE" != "unzip" ] && [ "$MODE" != "no" ]; then
         echo "The second argument must be unzip or no."
@@ -105,8 +105,8 @@ main() {
     fi
 
     if [ -n "$DEST" ]; then
-        DEST="\${DEST#/}"
-        DEST="\${DEST%/}"
+        DEST="${DEST#/}"
+        DEST="${DEST%/}"
         case "$DEST" in
             ..|../*|*/../*|*/..)
                 echo "Destination cannot contain parent-directory traversal."
@@ -146,7 +146,7 @@ main() {
             echo "ZIP integrity check failed. Original archive preserved."
             return 1
         fi
-        TEMP_DIR="$(mktemp -d "\${TMPDIR:-/data/data/com.termux/files/usr/tmp}/git-upload.XXXXXX")"
+        TEMP_DIR="$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/git-upload.XXXXXX")"
         if [ -z "$TEMP_DIR" ] || ! unzip -oq "$SOURCE" -d "$TEMP_DIR"; then
             echo "ZIP extraction failed. Original archive preserved."
             cleanup_temp
@@ -162,7 +162,7 @@ main() {
     if [ -n "$UPLOAD_ROOT" ]; then
         local -a FILES=()
         mapfile -d '' FILES < <(find "$UPLOAD_ROOT" -type f -print0)
-        TOTAL="\${#FILES[@]}"
+        TOTAL="${#FILES[@]}"
         if [ "$TOTAL" -eq 0 ]; then
             echo "No files found. Nothing uploaded."
             cleanup_temp
@@ -172,8 +172,8 @@ main() {
         if [ -n "$DEST" ]; then echo "Destination: $DEST/"; else echo "Destination: repository root"; fi
         local FILE
         local REL
-        for FILE in "\${FILES[@]}"; do
-            REL="\${FILE#"$UPLOAD_ROOT"/}"
+        for FILE in "${FILES[@]}"; do
+            REL="${FILE#"$UPLOAD_ROOT"/}"
             upload_file "$FILE" "$REL"
         done
     else
