@@ -7,7 +7,7 @@ A Termux-native Debian package that installs the `git-upload` command under the 
 Download the latest successful GitHub Actions artifact or a GitHub Release, then install it from Termux:
 
 ```bash
-dpkg -i git-upload_1.0.2_all.deb
+dpkg -i git-upload_1.0.3_all.deb
 ```
 
 Dependencies: `bash`, `gh`, `git`, `unzip`, `coreutils`, `findutils`, and `jq`.
@@ -54,4 +54,4 @@ No uploader can guarantee success when GitHub is unavailable, permissions are mi
 
 ## Build
 
-GitHub Actions validates the script, builds the Termux Debian package, verifies its installed path and metadata, and publishes it as an artifact. Pushing a tag such as `v1.0.2` also creates a GitHub Release with the package attached.
+GitHub Actions validates the script, builds the Termux Debian package, verifies its installed path and metadata, and publishes it as an artifact. Pushing a tag such as `v1.0.3` also creates a GitHub Release with the package attached.

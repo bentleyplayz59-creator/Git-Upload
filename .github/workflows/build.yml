@@ -25,7 +25,7 @@ jobs:
           bash -n "$SCRIPT"
           test -x "$SCRIPT"
           test -f package/DEBIAN/control
-          grep -q '^Version: 1.0.2$' package/DEBIAN/control
+          grep -q '^Version: 1.0.3$' package/DEBIAN/control
           grep -q '^Depends: .*git' package/DEBIAN/control
 
       - name: Build and verify Termux Debian package
@@ -33,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           PKG_DIR="$RUNNER_TEMP/git-upload-package"
-          DEB="$GITHUB_WORKSPACE/git-upload_1.0.2_all.deb"
+          DEB="$GITHUB_WORKSPACE/git-upload_1.0.3_all.deb"
           mkdir -p "$PKG_DIR/DEBIAN"
           cp -a package/DEBIAN/. "$PKG_DIR/DEBIAN/"
           mkdir -p "$PKG_DIR/data"
@@ -47,14 +47,14 @@ jobs:
             echo "Unexpected host /usr path found in Termux package."
             false
           fi
-          test "$(dpkg-deb -f "$DEB" Version)" = "1.0.2"
+          test "$(dpkg-deb -f "$DEB" Version)" = "1.0.3"
           test "$(dpkg-deb -f "$DEB" Architecture)" = "all"
 
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
         with:
           name: git-upload-deb
-          path: git-upload_1.0.2_all.deb
+          path: git-upload_1.0.3_all.deb
           if-no-files-found: error
           retention-days: 90
 
@@ -62,4 +62,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: git-upload_1.0.2_all.deb
+          files: git-upload_1.0.3_all.deb

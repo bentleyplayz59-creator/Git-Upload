@@ -98,7 +98,7 @@ fallback_git_upload() {
         FILE="${FAILED_FILES[$INDEX]}"
         REMOTE_PATH="${FAILED_PATHS[$INDEX]}"
         if verify_remote_file "$FILE" "$REMOTE_PATH"; then
-            RESULTS[$INDEX]=1
+            RESULTS[${FAILED_INDEXES[$INDEX]}]=1
         fi
     done
     return 0
@@ -157,6 +157,7 @@ main() {
     local -a REMOTE_PATHS=()
     local -a FAILED_FILES=()
     local -a FAILED_PATHS=()
+    local -a FAILED_INDEXES=()
     local -a RESULTS=()
     local FILE=""
     local REL=""
@@ -187,6 +188,7 @@ main() {
         else
             FAILED_FILES+=("$FILE")
             FAILED_PATHS+=("$REMOTE_PATH")
+            FAILED_INDEXES+=("$INDEX")
             RESULTS[$INDEX]=0
         fi
     done
@@ -195,6 +197,7 @@ main() {
         fallback_git_upload >/dev/null 2>&1 || true
     fi
 
+    FINAL_FAILED=0
     for INDEX in "${!FILES[@]}"; do
         if [ "${RESULTS[$INDEX]:-0}" -eq 1 ]; then
             printf 'PUT: %s\n' "${REMOTE_PATHS[$INDEX]}"
@@ -215,4 +218,5 @@ SOURCE=""
 MODE=""
 TEMP_DIR=""
 UPLOAD_ROOT=""
+FINAL_FAILED=0
 main "$@"

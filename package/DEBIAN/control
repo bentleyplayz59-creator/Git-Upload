@@ -1,5 +1,5 @@
 Package: git-upload
-Version: 1.0.2
+Version: 1.0.3
 Architecture: all
 Maintainer: Bentley Playz <bentleyplayz59-creator@users.noreply.github.com>
 Description: Configurable GitHub file uploader for Termux
