@@ -1,16 +1,16 @@
 # Git Upload for Termux
 
-A Termux-native Debian package that installs the `git-upload` command under the Termux prefix. It uploads a file, folder, or ZIP archive contents to a GitHub repository using your existing GitHub CLI authentication.
+A Termux-native Debian package that uploads a file, folder, or ZIP archive contents to a GitHub repository using your existing GitHub CLI authentication.
 
 ## Install
 
 Download the latest successful GitHub Actions artifact or a GitHub Release, then install it from Termux:
 
 ```bash
-dpkg -i git-upload_1.0.3_all.deb
+dpkg -i git-upload_1.0.4_all.deb
 ```
 
-Dependencies: `bash`, `gh`, `git`, `unzip`, `coreutils`, `findutils`, and `jq`.
+Dependencies: `bash`, `gh`, `git`, `unzip`, `coreutils`, and `findutils`.
 
 ## Syntax
 
@@ -40,18 +40,13 @@ Upload one file into `docs`:
 git-upload ~/storage/downloads/README.txt no https://github.com/OWNER/REPO docs
 ```
 
-## Upload detection and fallback
+## Git-based upload and verification
 
-- The primary method uses the GitHub Contents API with Base64 generated directly from the file bytes, so binary assets are not treated as text.
-- Every primary upload is checked against the remote Git blob SHA before it is reported as successful.
-- If any file is missing or does not match, the uploader stages only those failed files in a temporary Git clone and attempts a normal Git commit and push.
-- It verifies fallback uploads against GitHub again.
-- Output is deliberately limited to one result per file: `PUT: path` or `NOT PUT: path`.
-- The original ZIP is never deleted. Failed uploads can be retried without losing the source archive.
-- Temporary files are cleaned up.
+- The uploader clones the target repository's default branch using your existing `gh` authentication.
+- It copies the requested files into the clone, stages them with Git, creates one commit, and pushes normally.
+- It verifies that the pushed branch points to the commit and checks each uploaded file's Git blob SHA.
+- Large files travel through Git rather than being passed to `jq` or the GitHub Contents API.
+- Output is one result per file: `PUT: path` or `NOT PUT: path`.
+- The original ZIP is never deleted. Temporary clone and extraction files are cleaned up.
+- If the push is rejected by branch protection, permissions, network failure, or a repository size limit, files are reported as `NOT PUT`.
 
-No uploader can guarantee success when GitHub is unavailable, permissions are missing, branch rules reject writes, or a file exceeds GitHub's size limits. The command reports `NOT PUT` rather than claiming an unverified upload succeeded.
-
-## Build
-
-GitHub Actions validates the script, builds the Termux Debian package, verifies its installed path and metadata, and publishes it as an artifact. Pushing a tag such as `v1.0.3` also creates a GitHub Release with the package attached.

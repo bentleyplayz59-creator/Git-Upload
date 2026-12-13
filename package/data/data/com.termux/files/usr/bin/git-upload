@@ -5,27 +5,23 @@ usage() {
 }
 
 cleanup_temp() {
-    if [ -n "${TEMP_DIR:-}" ] && [ -d "$TEMP_DIR" ]; then
+    if [ -n "\${TEMP_DIR:-}" ] && [ -d "$TEMP_DIR" ]; then
         rm -rf "$TEMP_DIR"
     fi
 }
 
 parse_repo_url() {
-    local URL="${1%.git}"
+    local URL="\${1%.git}"
     case "$URL" in
         https://github.com/*/*)
-            local PART="${URL#https://github.com/}"
-            OWNER="${PART%%/*}"
-            REPO="${PART#*/}"
+            local PART="\${URL#https://github.com/}"
+            OWNER="\${PART%%/*}"
+            REPO="\${PART#*/}"
             ;;
-        *)
-            return 1
-            ;;
+        *) return 1 ;;
     esac
     case "$OWNER/$REPO" in
-        */*/*|/*|*/|*' '*)
-            return 1
-            ;;
+        */*/*|/*|*/|*' '*) return 1 ;;
     esac
     return 0
 }
@@ -38,70 +34,14 @@ remote_path_for() {
     fi
 }
 
-verify_remote_file() {
+verify_local_commit_file() {
     local FILE="$1"
     local REMOTE_PATH="$2"
     local LOCAL_SHA
-    local REMOTE_SHA
+    local COMMIT_SHA
     LOCAL_SHA="$(git hash-object "$FILE" 2>/dev/null)" || return 1
-    REMOTE_SHA="$(gh api "repos/$OWNER/$REPO/contents/$REMOTE_PATH?ref=$BRANCH" --jq '.sha' 2>/dev/null)" || return 1
-    [ -n "$LOCAL_SHA" ] && [ "$LOCAL_SHA" = "$REMOTE_SHA" ]
-}
-
-contents_api_upload() {
-    local FILE="$1"
-    local REMOTE_PATH="$2"
-    local API_PATH="repos/$OWNER/$REPO/contents/$REMOTE_PATH"
-    local SHA=""
-    local B64=""
-    local PAYLOAD=""
-
-    SHA="$(gh api "$API_PATH?ref=$BRANCH" --jq '.sha' 2>/dev/null || true)"
-    B64="$(base64 "$FILE" 2>/dev/null | tr -d '\n')" || return 1
-    [ -n "$B64" ] || return 1
-
-    if [ -n "$SHA" ]; then
-        PAYLOAD="$(jq -n --arg message "Git Upload: update $REMOTE_PATH" --arg content "$B64" --arg branch "$BRANCH" --arg sha "$SHA" '{message:$message,content:$content,branch:$branch,sha:$sha}')" || return 1
-    else
-        PAYLOAD="$(jq -n --arg message "Git Upload: add $REMOTE_PATH" --arg content "$B64" --arg branch "$BRANCH" '{message:$message,content:$content,branch:$branch}')" || return 1
-    fi
-
-    printf '%s' "$PAYLOAD" | gh api --method PUT "$API_PATH" --input - >/dev/null 2>&1 || return 1
-    verify_remote_file "$FILE" "$REMOTE_PATH"
-}
-
-fallback_git_upload() {
-    local CLONE_DIR="$TEMP_DIR/fallback-repo"
-    local INDEX=0
-    local FILE=""
-    local REMOTE_PATH=""
-    local TARGET=""
-
-    gh repo clone "$OWNER/$REPO" "$CLONE_DIR" -- --branch "$BRANCH" >/dev/null 2>&1 || return 1
-    git -C "$CLONE_DIR" config user.name "Git Upload"
-    git -C "$CLONE_DIR" config user.email "git-upload@users.noreply.github.com"
-
-    for INDEX in "${!FAILED_FILES[@]}"; do
-        FILE="${FAILED_FILES[$INDEX]}"
-        REMOTE_PATH="${FAILED_PATHS[$INDEX]}"
-        TARGET="$CLONE_DIR/$REMOTE_PATH"
-        mkdir -p "$(dirname "$TARGET")" >/dev/null 2>&1 || return 1
-        cp -f "$FILE" "$TARGET" >/dev/null 2>&1 || return 1
-        git -C "$CLONE_DIR" add -- "$REMOTE_PATH" >/dev/null 2>&1 || return 1
-    done
-
-    git -C "$CLONE_DIR" diff --cached --quiet >/dev/null 2>&1 && return 1
-    git -C "$CLONE_DIR" commit -m "Git Upload: fallback upload" >/dev/null 2>&1 || return 1
-    git -C "$CLONE_DIR" push origin "$BRANCH" >/dev/null 2>&1 || return 1
-
-    for INDEX in "${!FAILED_FILES[@]}"; do
-        FILE="${FAILED_FILES[$INDEX]}"
-        REMOTE_PATH="${FAILED_PATHS[$INDEX]}"
-        if verify_remote_file "$FILE" "$REMOTE_PATH"; then
-            RESULTS[${FAILED_INDEXES[$INDEX]}]=1
-        fi
-    done
-    return 0
+    COMMIT_SHA="$(git -C "$CLONE_DIR" rev-parse "HEAD:$REMOTE_PATH" 2>/dev/null)" || return 1
+    [ -n "$LOCAL_SHA" ] && [ "$LOCAL_SHA" = "$COMMIT_SHA" ]
 }
 
 main() {
@@ -113,96 +53,129 @@ main() {
     SOURCE="$1"
     MODE="$2"
     REPO_URL="$3"
-    DEST="${4:-}"
+    DEST="\${4:-}"
 
     if [ "$MODE" != "unzip" ] && [ "$MODE" != "no" ]; then
         usage
         return 2
     fi
     [ -e "$SOURCE" ] || return 1
+
     if [ -n "$DEST" ]; then
-        DEST="${DEST#/}"
-        DEST="${DEST%/}"
+        DEST="\${DEST#/}"
+        DEST="\${DEST%/}"
         case "$DEST" in
             ..|../*|*/../*|*/..|*'//'*) return 2 ;;
         esac
     fi
+
     parse_repo_url "$REPO_URL" || return 2
     gh auth status >/dev/null 2>&1 || return 1
-    command -v jq >/dev/null 2>&1 || return 1
     command -v git >/dev/null 2>&1 || return 1
-    command -v base64 >/dev/null 2>&1 || return 1
+    command -v gh >/dev/null 2>&1 || return 1
+    command -v unzip >/dev/null 2>&1 || return 1
+    command -v find >/dev/null 2>&1 || return 1
 
     BRANCH="$(gh api "repos/$OWNER/$REPO" --jq '.default_branch' 2>/dev/null)" || return 1
     [ -n "$BRANCH" ] || return 1
 
+    TEMP_DIR="$(mktemp -d "\${TMPDIR:-/data/data/com.termux/files/usr/tmp}/git-upload.XXXXXX")" || return 1
+    CLONE_DIR="$TEMP_DIR/repository"
+
     if [ "$MODE" = "unzip" ]; then
-        [ -f "$SOURCE" ] || return 2
-        unzip -tq "$SOURCE" >/dev/null 2>&1 || return 1
-        TEMP_DIR="$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/git-upload.XXXXXX")" || return 1
-        unzip -oq "$SOURCE" -d "$TEMP_DIR" >/dev/null 2>&1 || {
+        [ -f "$SOURCE" ] || {
+            cleanup_temp
+            return 2
+        }
+        unzip -tq "$SOURCE" >/dev/null 2>&1 || {
             cleanup_temp
             return 1
         }
-        UPLOAD_ROOT="$TEMP_DIR"
+        UPLOAD_ROOT="$TEMP_DIR/extracted"
+        mkdir -p "$UPLOAD_ROOT" || {
+            cleanup_temp
+            return 1
+        }
+        unzip -oq "$SOURCE" -d "$UPLOAD_ROOT" >/dev/null 2>&1 || {
+            cleanup_temp
+            return 1
+        }
     elif [ -d "$SOURCE" ]; then
         UPLOAD_ROOT="$SOURCE"
-        TEMP_DIR="$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/git-upload.XXXXXX")" || return 1
     else
         UPLOAD_ROOT=""
-        TEMP_DIR="$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/git-upload.XXXXXX")" || return 1
     fi
 
     local -a FILES=()
     local -a REMOTE_PATHS=()
-    local -a FAILED_FILES=()
-    local -a FAILED_PATHS=()
-    local -a FAILED_INDEXES=()
     local -a RESULTS=()
     local FILE=""
     local REL=""
     local REMOTE_PATH=""
+    local TARGET=""
     local INDEX=0
 
     if [ -n "$UPLOAD_ROOT" ]; then
         mapfile -d '' FILES < <(find "$UPLOAD_ROOT" -type f -print0)
-        [ "${#FILES[@]}" -gt 0 ] || {
+        [ "\${#FILES[@]}" -gt 0 ] || {
             cleanup_temp
             return 1
         }
-        for FILE in "${FILES[@]}"; do
-            REL="${FILE#"$UPLOAD_ROOT"/}"
+        for FILE in "\${FILES[@]}"; do
+            REL="\${FILE#"$UPLOAD_ROOT"/}"
             REMOTE_PATH="$(remote_path_for "$REL")"
             REMOTE_PATHS+=("$REMOTE_PATH")
+            RESULTS+=(0)
         done
     else
         FILES=("$SOURCE")
         REMOTE_PATHS=("$(remote_path_for "$(basename "$SOURCE")")")
+        RESULTS=(0)
     fi
 
-    for INDEX in "${!FILES[@]}"; do
-        FILE="${FILES[$INDEX]}"
-        REMOTE_PATH="${REMOTE_PATHS[$INDEX]}"
-        if contents_api_upload "$FILE" "$REMOTE_PATH"; then
-            RESULTS[$INDEX]=1
-        else
-            FAILED_FILES+=("$FILE")
-            FAILED_PATHS+=("$REMOTE_PATH")
-            FAILED_INDEXES+=("$INDEX")
-            RESULTS[$INDEX]=0
-        fi
+    if ! gh repo clone "$OWNER/$REPO" "$CLONE_DIR" -- --branch "$BRANCH" >/dev/null 2>&1; then
+        for INDEX in "\${!FILES[@]}"; do
+            printf 'NOT PUT: %s\n' "\${REMOTE_PATHS[$INDEX]}"
+        done
+        cleanup_temp
+        return 1
+    fi
+
+    git -C "$CLONE_DIR" config user.name "Git Upload" >/dev/null 2>&1
+    git -C "$CLONE_DIR" config user.email "git-upload@users.noreply.github.com" >/dev/null 2>&1
+
+    for INDEX in "\${!FILES[@]}"; do
+        FILE="\${FILES[$INDEX]}"
+        REMOTE_PATH="\${REMOTE_PATHS[$INDEX]}"
+        TARGET="$CLONE_DIR/$REMOTE_PATH"
+        case "$REMOTE_PATH" in
+            /*|..|../*|*/../*|*/..) continue ;;
+        esac
+        mkdir -p "$(dirname "$TARGET")" >/dev/null 2>&1 || continue
+        cp -f "$FILE" "$TARGET" >/dev/null 2>&1 || continue
+        git -C "$CLONE_DIR" add -- "$REMOTE_PATH" >/dev/null 2>&1
     done
 
-    if [ "${#FAILED_FILES[@]}" -gt 0 ]; then
-        fallback_git_upload >/dev/null 2>&1 || true
+    if ! git -C "$CLONE_DIR" diff --cached --quiet >/dev/null 2>&1; then
+        if git -C "$CLONE_DIR" commit -m "Git Upload: upload files" >/dev/null 2>&1 &&
+           git -C "$CLONE_DIR" push origin "HEAD:$BRANCH" >/dev/null 2>&1; then
+            REMOTE_HEAD="$(git ls-remote origin "refs/heads/$BRANCH" 2>/dev/null | awk 'NR == 1 {print $1}')"
+            LOCAL_HEAD="$(git -C "$CLONE_DIR" rev-parse HEAD 2>/dev/null)"
+            if [ -n "$REMOTE_HEAD" ] && [ "$REMOTE_HEAD" = "$LOCAL_HEAD" ]; then
+                for INDEX in "\${!FILES[@]}"; do
+                    if verify_local_commit_file "\${FILES[$INDEX]}" "\${REMOTE_PATHS[$INDEX]}"; then
+                        RESULTS[$INDEX]=1
+                    fi
+                done
+            fi
+        fi
     fi
 
-    FINAL_FAILED=0
-    for INDEX in "${!FILES[@]}"; do
-        if [ "${RESULTS[$INDEX]:-0}" -eq 1 ]; then
-            printf 'PUT: %s\n' "${REMOTE_PATHS[$INDEX]}"
+    for INDEX in "\${!FILES[@]}"; do
+        if [ "\${RESULTS[$INDEX]:-0}" -eq 1 ]; then
+            printf 'PUT: %s\n' "\${REMOTE_PATHS[$INDEX]}"
         else
-            printf 'NOT PUT: %s\n' "${REMOTE_PATHS[$INDEX]}"
+            printf 'NOT PUT: %s\n' "\${REMOTE_PATHS[$INDEX]}"
         fi
     done
 
@@ -217,6 +190,8 @@ DEST=""
 SOURCE=""
 MODE=""
 TEMP_DIR=""
+CLONE_DIR=""
 UPLOAD_ROOT=""
-FINAL_FAILED=0
+REMOTE_HEAD=""
+LOCAL_HEAD=""
 main "$@"
