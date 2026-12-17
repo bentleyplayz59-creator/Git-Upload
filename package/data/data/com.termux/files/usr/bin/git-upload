@@ -1,7 +1,19 @@
 #!/data/data/com.termux/files/usr/bin/bash
 
 usage() {
-    printf '%s\n' 'Usage: git-upload [filepath] [unzip|no] [repo-url] [destination]'
+    printf '%s\n' 'Usage: git-upload [filepath] [unzip|no] [repo-url] [destination]' >&2
+    printf '%s\n' 'Destination is optional; omitted means repository root.' >&2
+    printf '%s\n' 'Examples:' >&2
+    printf '%s\n' '  git-upload ~/storage/downloads/Archive.zip unzip https://github.com/OWNER/REPO assets/winter' >&2
+    printf '%s\n' '  git-upload ~/storage/downloads/MyFolder no https://github.com/OWNER/REPO' >&2
+}
+
+log_error() {
+    printf 'git-upload: ERROR: %s\n' "$*" >&2
+}
+
+log_info() {
+    printf 'git-upload: %s\n' "$*" >&2
 }
 
 cleanup_temp() {
@@ -18,10 +30,16 @@ parse_repo_url() {
             OWNER="${PART%%/*}"
             REPO="${PART#*/}"
             ;;
-        *) return 1 ;;
+        *)
+            log_error "Invalid repository URL: '$1'. Expected https://github.com/OWNER/REPO."
+            return 1
+            ;;
     esac
     case "$OWNER/$REPO" in
-        */*/*|/*|*/|*' '*) return 1 ;;
+        */*/*|/*|*/|*' '*)
+            log_error "Invalid repository owner or name in URL: '$1'."
+            return 1
+            ;;
     esac
     return 0
 }
@@ -46,6 +64,7 @@ verify_local_commit_file() {
 
 main() {
     if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
+        log_error "Expected 3 or 4 arguments; received $#."
         usage
         return 2
     fi
@@ -56,50 +75,82 @@ main() {
     DEST="${4:-}"
 
     if [ "$MODE" != "unzip" ] && [ "$MODE" != "no" ]; then
+        log_error "Invalid mode '$MODE'. The second argument must be 'unzip' or 'no'."
         usage
         return 2
     fi
-    [ -e "$SOURCE" ] || return 1
-
+    if [ ! -e "$SOURCE" ]; then
+        log_error "Source file or folder does not exist: $SOURCE"
+        return 1
+    fi
     if [ -n "$DEST" ]; then
         DEST="${DEST#/}"
         DEST="${DEST%/}"
         case "$DEST" in
-            ..|../*|*/../*|*/..|*'//'*) return 2 ;;
+            ..|../*|*/../*|*/..|*'//'*)
+                log_error "Invalid destination '$DEST'. Use a normal repository-relative path without '..' or '//'."
+                return 2
+                ;;
         esac
     fi
 
     parse_repo_url "$REPO_URL" || return 2
-    gh auth status >/dev/null 2>&1 || return 1
-    command -v git >/dev/null 2>&1 || return 1
-    command -v gh >/dev/null 2>&1 || return 1
-    command -v unzip >/dev/null 2>&1 || return 1
-    command -v find >/dev/null 2>&1 || return 1
 
-    BRANCH="$(gh api "repos/$OWNER/$REPO" --jq '.default_branch' 2>/dev/null)" || return 1
-    [ -n "$BRANCH" ] || return 1
+    local DEP
+    for DEP in git gh find mktemp mkdir cp dirname basename awk; do
+        if ! command -v "$DEP" >/dev/null 2>&1; then
+            log_error "Required command is missing: $DEP"
+            return 1
+        fi
+    done
+    if [ "$MODE" = "unzip" ] && ! command -v unzip >/dev/null 2>&1; then
+        log_error "Unzip mode requires the 'unzip' command, but it is not installed."
+        return 1
+    fi
 
-    TEMP_DIR="$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/git-upload.XXXXXX")" || return 1
+    log_info "Checking GitHub CLI authentication..."
+    if ! gh auth status >/dev/null; then
+        log_error "GitHub CLI authentication check failed. Run 'gh auth login' and try again."
+        return 1
+    fi
+
+    log_info "Looking up default branch for $OWNER/$REPO..."
+    BRANCH="$(gh api "repos/$OWNER/$REPO" --jq '.default_branch')"
+    if [ -z "$BRANCH" ]; then
+        log_error "Could not retrieve the default branch for $OWNER/$REPO. Check that the repository exists and your account has access."
+        return 1
+    fi
+
+    TEMP_DIR="$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/git-upload.XXXXXX")"
+    if [ -z "$TEMP_DIR" ] || [ ! -d "$TEMP_DIR" ]; then
+        log_error "Could not create a temporary working directory."
+        return 1
+    fi
     CLONE_DIR="$TEMP_DIR/repository"
 
     if [ "$MODE" = "unzip" ]; then
-        [ -f "$SOURCE" ] || {
+        if [ ! -f "$SOURCE" ]; then
+            log_error "Unzip mode requires a ZIP archive file; source is not a regular file: $SOURCE"
             cleanup_temp
             return 2
-        }
-        unzip -tq "$SOURCE" >/dev/null 2>&1 || {
+        fi
+        log_info "Checking ZIP archive: $SOURCE"
+        if ! unzip -tq "$SOURCE" >/dev/null; then
+            log_error "ZIP integrity check failed for '$SOURCE'. The original archive was preserved."
             cleanup_temp
             return 1
-        }
+        fi
         UPLOAD_ROOT="$TEMP_DIR/extracted"
-        mkdir -p "$UPLOAD_ROOT" || {
+        if ! mkdir -p "$UPLOAD_ROOT"; then
+            log_error "Could not create extraction directory: $UPLOAD_ROOT"
             cleanup_temp
             return 1
-        }
-        unzip -oq "$SOURCE" -d "$UPLOAD_ROOT" >/dev/null 2>&1 || {
+        fi
+        if ! unzip -oq "$SOURCE" -d "$UPLOAD_ROOT" >/dev/null; then
+            log_error "ZIP extraction failed for '$SOURCE'. The original archive was preserved."
             cleanup_temp
             return 1
-        }
+        fi
     elif [ -d "$SOURCE" ]; then
         UPLOAD_ROOT="$SOURCE"
     else
@@ -114,13 +165,18 @@ main() {
     local REMOTE_PATH=""
     local TARGET=""
     local INDEX=0
+    local FILE_FAILURES=0
+    local DIFF_STATUS=0
+    local COMMIT_OK=0
+    local PUSH_OK=0
 
     if [ -n "$UPLOAD_ROOT" ]; then
         mapfile -d '' FILES < <(find "$UPLOAD_ROOT" -type f -print0)
-        [ "${#FILES[@]}" -gt 0 ] || {
+        if [ "${#FILES[@]}" -eq 0 ]; then
+            log_error "No files were found in source: $SOURCE"
             cleanup_temp
             return 1
-        }
+        fi
         for FILE in "${FILES[@]}"; do
             REL="${FILE#"$UPLOAD_ROOT"/}"
             REMOTE_PATH="$(remote_path_for "$REL")"
@@ -133,7 +189,9 @@ main() {
         RESULTS=(0)
     fi
 
-    if ! gh repo clone "$OWNER/$REPO" "$CLONE_DIR" -- --branch "$BRANCH" >/dev/null 2>&1; then
+    log_info "Cloning $OWNER/$REPO (branch: $BRANCH)..."
+    if ! gh repo clone "$OWNER/$REPO" "$CLONE_DIR" -- --branch "$BRANCH" >/dev/null; then
+        log_error "Repository clone failed for $OWNER/$REPO. The GitHub CLI error is shown above."
         for INDEX in "${!FILES[@]}"; do
             printf 'NOT PUT: %s\n' "${REMOTE_PATHS[$INDEX]}"
         done
@@ -141,38 +199,85 @@ main() {
         return 1
     fi
 
-    git -C "$CLONE_DIR" config user.name "Git Upload" >/dev/null 2>&1
-    git -C "$CLONE_DIR" config user.email "git-upload@users.noreply.github.com" >/dev/null 2>&1
+    if ! git -C "$CLONE_DIR" config user.name "Git Upload"; then
+        log_error "Could not configure the Git commit author name."
+        cleanup_temp
+        return 1
+    fi
+    if ! git -C "$CLONE_DIR" config user.email "git-upload@users.noreply.github.com"; then
+        log_error "Could not configure the Git commit author email."
+        cleanup_temp
+        return 1
+    fi
 
     for INDEX in "${!FILES[@]}"; do
         FILE="${FILES[$INDEX]}"
         REMOTE_PATH="${REMOTE_PATHS[$INDEX]}"
         TARGET="$CLONE_DIR/$REMOTE_PATH"
+
         case "$REMOTE_PATH" in
-            /*|..|../*|*/../*|*/..) continue ;;
+            ""|/*|..|../*|*/../*|*/..)
+                log_error "Skipping '$FILE': unsafe repository destination path '$REMOTE_PATH'."
+                FILE_FAILURES=$((FILE_FAILURES + 1))
+                continue
+                ;;
         esac
-        mkdir -p "$(dirname "$TARGET")" >/dev/null 2>&1 || continue
-        cp -f "$FILE" "$TARGET" >/dev/null 2>&1 || continue
-        git -C "$CLONE_DIR" add -- "$REMOTE_PATH" >/dev/null 2>&1
+        if ! mkdir -p "$(dirname "$TARGET")"; then
+            log_error "Could not create destination directory for '$REMOTE_PATH'."
+            FILE_FAILURES=$((FILE_FAILURES + 1))
+            continue
+        fi
+        if ! cp -f "$FILE" "$TARGET"; then
+            log_error "Copy failed: '$FILE' -> '$TARGET'. The cp error is shown above."
+            FILE_FAILURES=$((FILE_FAILURES + 1))
+            continue
+        fi
+        if ! git -C "$CLONE_DIR" add -- "$REMOTE_PATH"; then
+            log_error "git add failed for '$REMOTE_PATH'. The Git error is shown above."
+            FILE_FAILURES=$((FILE_FAILURES + 1))
+            continue
+        fi
+        RESULTS[$INDEX]=1
     done
 
-    if ! git -C "$CLONE_DIR" diff --cached --quiet >/dev/null 2>&1; then
-        if git -C "$CLONE_DIR" commit -m "Git Upload: upload files" >/dev/null 2>&1 &&
-           git -C "$CLONE_DIR" push origin "HEAD:$BRANCH" >/dev/null 2>&1; then
-            REMOTE_HEAD="$(git -C "$CLONE_DIR" ls-remote origin "refs/heads/$BRANCH" 2>/dev/null | awk 'NR == 1 {print $1}')"
-            LOCAL_HEAD="$(git -C "$CLONE_DIR" rev-parse HEAD 2>/dev/null)"
-            if [ -n "$REMOTE_HEAD" ] && [ "$REMOTE_HEAD" = "$LOCAL_HEAD" ]; then
-                for INDEX in "${!FILES[@]}"; do
-                    if verify_local_commit_file "${FILES[$INDEX]}" "${REMOTE_PATHS[$INDEX]}"; then
-                        RESULTS[$INDEX]=1
-                    fi
-                done
+    git -C "$CLONE_DIR" diff --cached --quiet
+    DIFF_STATUS=$?
+    if [ "$DIFF_STATUS" -eq 0 ]; then
+        log_info "No staged changes detected. Every selected file is unchanged or already matches the repository; those files will be reported as NOT PUT."
+    elif [ "$DIFF_STATUS" -eq 1 ]; then
+        log_info "Staged changes detected; creating a commit..."
+        if git -C "$CLONE_DIR" commit -m "Git Upload: upload files"; then
+            COMMIT_OK=1
+        else
+            log_error "git commit failed. The Git error is shown above; no files will be marked PUT."
+        fi
+        if [ "$COMMIT_OK" -eq 1 ]; then
+            log_info "Pushing commit to origin/$BRANCH..."
+            if git -C "$CLONE_DIR" push origin "HEAD:$BRANCH"; then
+                PUSH_OK=1
+            else
+                log_error "git push failed. The Git error is shown above; no files will be marked PUT."
             fi
         fi
+        if [ "$PUSH_OK" -eq 1 ]; then
+            REMOTE_HEAD="$(git -C "$CLONE_DIR" ls-remote origin "refs/heads/$BRANCH" | awk 'NR == 1 {print $1}')"
+            LOCAL_HEAD="$(git -C "$CLONE_DIR" rev-parse HEAD)"
+            if [ -n "$REMOTE_HEAD" ] && [ "$REMOTE_HEAD" = "$LOCAL_HEAD" ]; then
+                for INDEX in "${!FILES[@]}"; do
+                    if [ "${RESULTS[$INDEX]:-0}" -eq 1 ] && verify_local_commit_file "${FILES[$INDEX]}" "${REMOTE_PATHS[$INDEX]}"; then
+                        RESULTS[$INDEX]=2
+                    fi
+                done
+            else
+                log_error "Push verification failed: remote branch HEAD does not match the local commit."
+            fi
+        fi
+    else
+        log_error "git diff --cached failed with status $DIFF_STATUS. The Git error is shown above."
     fi
 
     for INDEX in "${!FILES[@]}"; do
-        if [ "${RESULTS[$INDEX]:-0}" -eq 1 ]; then
+        if [ "${RESULTS[$INDEX]:-0}" -eq 2 ]; then
             printf 'PUT: %s\n' "${REMOTE_PATHS[$INDEX]}"
         else
             printf 'NOT PUT: %s\n' "${REMOTE_PATHS[$INDEX]}"
@@ -180,7 +285,24 @@ main() {
     done
 
     cleanup_temp
-    return 0
+    if [ "$FILE_FAILURES" -gt 0 ]; then
+        log_error "$FILE_FAILURES file operation(s) failed. Review the diagnostics above."
+        return 1
+    fi
+    if [ "$PUSH_OK" -eq 1 ]; then
+        log_info "Upload completed and verified."
+        if [ "$MODE" = "unzip" ]; then
+            rm -f "$SOURCE"
+            log_info "Source ZIP deleted after successful verified upload."
+        fi
+        return 0
+    fi
+    if [ "$DIFF_STATUS" -eq 0 ]; then
+        log_info "Nothing needed uploading; no repository changes were made."
+        return 0
+    fi
+    log_error "Upload did not complete successfully. Original source preserved."
+    return 1
 }
 
 OWNER=""
