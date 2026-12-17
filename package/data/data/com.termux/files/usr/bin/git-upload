@@ -13,7 +13,7 @@ log_error() {
 }
 
 log_info() {
-    printf 'git-upload: %s\n' "$*" >&2
+    :
 }
 
 cleanup_temp() {
@@ -46,7 +46,14 @@ parse_repo_url() {
 
 remote_path_for() {
     if [ -n "$DEST" ]; then
-        printf '%s/%s' "$DEST" "$1"
+        if [ -z "$UPLOAD_ROOT" ]; then
+            case "${DEST##*/}" in
+                *.*) printf '%s' "$DEST" ;;
+                *) printf '%s/%s' "$DEST" "$1" ;;
+            esac
+        else
+            printf '%s/%s' "$DEST" "$1"
+        fi
     else
         printf '%s' "$1"
     fi
@@ -255,17 +262,19 @@ main() {
         log_info "No staged changes detected. Every selected file is unchanged or already matches the repository; those files will be reported as NOT PUT."
     elif [ "$DIFF_STATUS" -eq 1 ]; then
         log_info "Staged changes detected; creating a commit..."
-        if git -C "$CLONE_DIR" commit -m "Git Upload: upload files"; then
+        if git -C "$CLONE_DIR" commit -m "Git Upload: upload files" >"$TEMP_DIR/git-output.log" 2>&1; then
             COMMIT_OK=1
         else
-            log_error "git commit failed. The Git error is shown above; no files will be marked PUT."
+            cat "$TEMP_DIR/git-output.log" >&2
+            log_error "git commit failed. Full Git output is shown above; no files will be marked PUT."
         fi
         if [ "$COMMIT_OK" -eq 1 ]; then
             log_info "Pushing commit to origin/$BRANCH..."
-            if git -C "$CLONE_DIR" push origin "HEAD:$BRANCH"; then
+            if git -C "$CLONE_DIR" push origin "HEAD:$BRANCH" >"$TEMP_DIR/git-output.log" 2>&1; then
                 PUSH_OK=1
             else
-                log_error "git push failed. The Git error is shown above; no files will be marked PUT."
+                cat "$TEMP_DIR/git-output.log" >&2
+                log_error "git push failed. Full Git output is shown above; no files will be marked PUT."
             fi
         fi
         if [ "$PUSH_OK" -eq 1 ]; then
@@ -299,15 +308,15 @@ main() {
         return 1
     fi
     if [ "$PUSH_OK" -eq 1 ]; then
-        log_info "Upload completed and verified."
         if [ "$MODE" = "unzip" ]; then
             rm -f "$SOURCE"
-            log_info "Source ZIP deleted after successful verified upload."
         fi
+        printf 'SUCCESS: Uploaded %s file(s) to %s/%s.\n' "${#FILES[@]}" "$OWNER" "$REPO"
+        printf 'Commit: https://github.com/%s/%s/commit/%s\n' "$OWNER" "$REPO" "$LOCAL_HEAD"
         return 0
     fi
     if [ "$DIFF_STATUS" -eq 0 ]; then
-        log_info "Nothing needed uploading; no repository changes were made."
+        printf 'SUCCESS: Nothing needed uploading; the repository already has these files.\n'
         return 0
     fi
     log_error "Upload did not complete successfully. Original source preserved."
