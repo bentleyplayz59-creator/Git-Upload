@@ -237,7 +237,16 @@ main() {
             FILE_FAILURES=$((FILE_FAILURES + 1))
             continue
         fi
-        RESULTS[$INDEX]=1
+        git -C "$CLONE_DIR" diff --cached --quiet -- "$REMOTE_PATH"
+        local FILE_DIFF_STATUS=$?
+        if [ "$FILE_DIFF_STATUS" -eq 0 ]; then
+            log_info "Unchanged: '$REMOTE_PATH' already matches the repository; it will be reported as NOT PUT."
+        elif [ "$FILE_DIFF_STATUS" -eq 1 ]; then
+            RESULTS[$INDEX]=1
+        else
+            log_error "Could not check staged changes for '$REMOTE_PATH' (status $FILE_DIFF_STATUS)."
+            FILE_FAILURES=$((FILE_FAILURES + 1))
+        fi
     done
 
     git -C "$CLONE_DIR" diff --cached --quiet
