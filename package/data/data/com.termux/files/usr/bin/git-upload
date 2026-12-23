@@ -15,7 +15,7 @@ main(){
   branch="${info%%$'\t'*}"
   [ -n "$branch" ] || { err 'Could not determine default branch'; return 1; }
   case "$info" in *$'\tfalse') err 'No push permission'; return 1 ;; esac
-  if [ -n "$dest" ]; then dest="${dest#/}"; dest="${dest%/}"; case "$dest" in ..|../*|*/../*|*/..|*'// '*) err 'Invalid destination'; return 2 ;; esac; fi
+  if [ -n "$dest" ]; then dest="${dest#/}"; dest="${dest%/}"; case "$dest" in ..|../*|*/../*|*/..|*'//'*)) err 'Invalid destination'; return 2 ;; esac; fi
   if [ "$mode" = unzip ]; then
     [ -f "$src" ] || { err 'Unzip mode requires a ZIP file'; return 2; }
     tmp="$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/git-upload.XXXXXX")" || { err 'Cannot create temp directory'; return 1; }
