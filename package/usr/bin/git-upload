@@ -15,7 +15,7 @@ main(){
   branch="${info%%$'\t'*}"
   [ -n "$branch" ] || { err 'Could not determine default branch'; return 1; }
   case "$info" in *$'\tfalse') err 'No push permission'; return 1 ;; esac
-  if [ -n "$dest" ]; then dest="${dest#/}"; dest="${dest%/}"; case "$dest" in ..|../*|*/../*|*/..|*'//'*)) err 'Invalid destination'; return 2 ;; esac; fi
+  if [ -n "$dest" ]; then dest="${dest#/}"; dest="${dest%/}"; case "$dest" in ..|../*|*/../*|*/..|*'//'*) err 'Invalid destination'; return 2 ;; esac; fi
   if [ "$mode" = unzip ]; then
     [ -f "$src" ] || { err 'Unzip mode requires a ZIP file'; return 2; }
     tmp="$(mktemp -d "${TMPDIR:-/data/data/com.termux/files/usr/tmp}/git-upload.XXXXXX")" || { err 'Cannot create temp directory'; return 1; }
@@ -34,7 +34,7 @@ main(){
   fi
   for i in "${!local_files[@]}"; do
     f="${local_files[$i]}"; path="${remote_paths[$i]}"
-    case "$path" in ""|/*|..|../*|*/../*|*/..) err "Unsafe path: $path"; failures=$((failures+1)); printf 'NOT PUT: %s\n' "$path"; continue ;; esac
+    case "$path" in ""|/*|..|../*|*/../*|*/..|*'//'*) err "Unsafe path: $path"; failures=$((failures+1)); printf 'NOT PUT: %s\n' "$path"; continue ;; esac
     [ -f "$f" ] || { err "Source file does not exist: $f"; failures=$((failures+1)); printf 'NOT PUT: %s\n' "$path"; continue; }
     data="$(base64 < "$f" | tr -d '\n')" || { err "Encoding failed: $f"; failures=$((failures+1)); continue; }
     sha="$(gh api "repos/$owner/$repo/contents/$path" --jq '.sha' 2>/dev/null)"
