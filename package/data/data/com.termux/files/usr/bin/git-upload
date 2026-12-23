@@ -1,7 +1,26 @@
 #!/data/data/com.termux/files/usr/bin/bash
-usage(){ printf '%s\n' 'Usage: git-upload [filepath] [unzip|no] [repo|OWNER/REPO|GitHub URL] [destination]' 'A repository name alone uses the account authenticated with gh.' 'Uploads through GitHub Contents API; no destination clone is made.'; }
+usage(){
+  printf '%s\n' \
+    'Usage:' \
+    '  git-upload upload [filepath] [unzip|no] [repo|OWNER/REPO|GitHub URL] [destination]' \
+    '  git-upload repo [name] [private]' \
+    '  git-upload [filepath] [unzip|no] [repo|OWNER/REPO|GitHub URL] [destination]' \
+    'A repository name alone uses the account authenticated with gh.' \
+    'Repository creation is public by default; add private for a private repository.' \
+    'Uploads use the GitHub Contents API directly; no destination clone is made.'
+}
 err(){ printf 'git-upload: ERROR: %s\n' "$*" >&2; }
-main(){
+create_repo(){
+  [ "$#" -ge 1 ] && [ "$#" -le 2 ] || { usage; return 2; }
+  local name="$1" private=false result
+  if [ "$#" -eq 2 ]; then [ "$2" = private ] || { err 'Optional second argument must be private.'; return 2; }; private=true; fi
+  case "$name" in ''|[-.]*|*[!A-Za-z0-9_.-]*|*..*) err "Invalid repository name: $name"; return 2 ;; esac
+  command -v gh >/dev/null 2>&1 || { err 'gh is not installed.'; return 1; }
+  gh auth status >/dev/null 2>&1 || { err 'Run gh auth login first.'; return 1; }
+  result="$(gh api --method POST user/repos -f name="$name" -F private="$private" -F auto_init=false --jq '{full_name:.full_name,html_url:.html_url,private:.private}' 2>&1)" || { err "$result"; return 1; }
+  printf '%s\n' "$result"
+}
+upload_files(){
   [ "$#" -ge 3 ] && [ "$#" -le 4 ] || { usage; return 2; }
   local src="$1" mode="$2" target="$3" dest="${4:-}" owner repo branch info root="" tmp="" f rel path data sha result failures=0 uploaded=0 commit current_user i
   [ "$mode" = unzip ] || [ "$mode" = no ] || { err 'Mode must be unzip or no'; return 2; }
@@ -73,5 +92,14 @@ main(){
   printf 'SUCCESS: Uploaded %s file(s) to %s/%s.\n' "$uploaded" "$owner" "$repo"
   [ -z "$commit" ] || printf 'Latest commit: https://github.com/%s/%s/commit/%s\n' "$owner" "$repo" "$commit"
   printf '%s\n' 'Method: GitHub API; no local repository clone.'
+}
+main(){
+  [ "$#" -gt 0 ] || { usage; return 2; }
+  case "$1" in
+    repo) shift; create_repo "$@" ;;
+    upload) shift; upload_files "$@" ;;
+    -h|--help|help) usage ;;
+    *) upload_files "$@" ;;
+  esac
 }
 main "$@"
