@@ -1,9 +1,9 @@
 Package: git-upload
-Version: 1.0.4
+Version: 1.0.5
 Architecture: all
 Maintainer: Bentley Playz <bentleyplayz59-creator@users.noreply.github.com>
-Description: Git-based GitHub uploader for Termux
- Upload files, folders, or ZIP archive contents to GitHub using Git.
-Depends: bash, gh, git, unzip, coreutils, findutils
+Description: GitHub API uploader and repository creator for Termux
+ Upload files without cloning repositories and create GitHub repositories.
+Depends: bash, gh, jq, coreutils, findutils, unzip
 Section: utils
 Priority: optional

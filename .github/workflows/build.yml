@@ -1,69 +1,58 @@
 name: Build Git Upload package
-
 on:
   push:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
-
 permissions:
   contents: write
-
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Validate Termux script and package layout
+      - uses: actions/checkout@v4
+      - name: Validate scripts and package
         shell: bash
         run: |
-          set -euo pipefail
-          SCRIPT="package/data/data/com.termux/files/usr/bin/git-upload"
-          chmod 755 "$SCRIPT"
-          bash -n "$SCRIPT"
-          test -x "$SCRIPT"
+          A=package/data/data/com.termux/files/usr/bin/git-upload
+          B=package/data/data/com.termux/files/usr/bin/github-upload
+          chmod 755 "$A" "$B"
+          bash -n "$A"
+          bash -n "$B"
           test -f package/DEBIAN/control
-          grep -q '^Version: 1.0.4$' package/DEBIAN/control
-          grep -q '^Depends: .*git' package/DEBIAN/control
-          if grep -q 'jq -n --arg content\|contents_api_upload\|base64.*tr -d' "$SCRIPT"; then
-            echo "Old Contents API uploader code is still present."
+          grep -q '^Version: 1.0.5$' package/DEBIAN/control
+          grep -q 'GitHub API; no local repository clone' "$A"
+          if grep -Eq 'gh repo clone|git clone|git -C .*push' "$A"; then
+            echo "Runtime uploader must not clone or push a local repository."
             false
           fi
-
-      - name: Build and verify Termux Debian package
+          cmp -s "$A" package/usr/bin/git-upload
+          cmp -s "$B" package/usr/bin/github-upload
+      - name: Build and verify Debian package
         shell: bash
         run: |
-          set -euo pipefail
-          PKG_DIR="$RUNNER_TEMP/git-upload-package"
-          DEB="$GITHUB_WORKSPACE/git-upload_1.0.4_all.deb"
-          mkdir -p "$PKG_DIR/DEBIAN"
-          cp -a package/DEBIAN/. "$PKG_DIR/DEBIAN/"
-          mkdir -p "$PKG_DIR/data"
-          cp -a package/data/. "$PKG_DIR/data/"
-          chmod 755 "$PKG_DIR/data/data/com.termux/files/usr/bin/git-upload"
-          dpkg-deb --build --root-owner-group "$PKG_DIR" "$DEB"
-          dpkg-deb --info "$DEB"
-          dpkg-deb --contents "$DEB" > "$RUNNER_TEMP/package-contents.txt"
-          grep -Fq './data/data/com.termux/files/usr/bin/git-upload' "$RUNNER_TEMP/package-contents.txt"
-          if grep -Fq './usr/bin/git-upload' "$RUNNER_TEMP/package-contents.txt"; then
-            echo "Unexpected host /usr path found in Termux package."
-            false
-          fi
-          test "$(dpkg-deb -f "$DEB" Version)" = "1.0.4"
-          test "$(dpkg-deb -f "$DEB" Architecture)" = "all"
-
-      - name: Upload package artifact
-        uses: actions/upload-artifact@v4
+          P="$RUNNER_TEMP/package"
+          D="$GITHUB_WORKSPACE/git-upload_1.0.5_all.deb"
+          mkdir -p "$P/DEBIAN" "$P/data"
+          cp -a package/DEBIAN/. "$P/DEBIAN/"
+          cp -a package/data/. "$P/data/"
+          chmod 755 "$P/data/data/com.termux/files/usr/bin/git-upload"
+          chmod 755 "$P/data/data/com.termux/files/usr/bin/github-upload"
+          dpkg-deb --build --root-owner-group "$P" "$D"
+          dpkg-deb --info "$D"
+          dpkg-deb --contents "$D" > "$RUNNER_TEMP/contents.txt"
+          grep -Fq './data/data/com.termux/files/usr/bin/git-upload' "$RUNNER_TEMP/contents.txt"
+          grep -Fq './data/data/com.termux/files/usr/bin/github-upload' "$RUNNER_TEMP/contents.txt"
+          test "$(dpkg-deb -f "$D" Version)" = "1.0.5"
+          test "$(dpkg-deb -f "$D" Architecture)" = all
+      - uses: actions/upload-artifact@v4
         with:
           name: git-upload-deb
-          path: git-upload_1.0.4_all.deb
+          path: git-upload_1.0.5_all.deb
           if-no-files-found: error
           retention-days: 90
-
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: git-upload_1.0.4_all.deb
+          files: git-upload_1.0.5_all.deb
