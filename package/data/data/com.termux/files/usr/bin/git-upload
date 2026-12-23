@@ -1,16 +1,35 @@
 #!/data/data/com.termux/files/usr/bin/bash
-usage(){ printf '%s\n' 'Usage: git-upload [filepath] [unzip|no] [repo-url] [destination]' 'Uploads through GitHub Contents API; no destination clone is made.'; }
+usage(){ printf '%s\n' 'Usage: git-upload [filepath] [unzip|no] [repo|OWNER/REPO|GitHub URL] [destination]' 'A repository name alone uses the account authenticated with gh.' 'Uploads through GitHub Contents API; no destination clone is made.'; }
 err(){ printf 'git-upload: ERROR: %s\n' "$*" >&2; }
 main(){
   [ "$#" -ge 3 ] && [ "$#" -le 4 ] || { usage; return 2; }
-  local src="$1" mode="$2" url="$3" dest="${4:-}" owner repo branch info root="" tmp="" f rel path data sha result failures=0 uploaded=0 commit
+  local src="$1" mode="$2" target="$3" dest="${4:-}" owner repo branch info root="" tmp="" f rel path data sha result failures=0 uploaded=0 commit current_user i
   [ "$mode" = unzip ] || [ "$mode" = no ] || { err 'Mode must be unzip or no'; return 2; }
   [ -e "$src" ] || { err "Source file or folder does not exist: $src"; return 1; }
-  case "$url" in https://github.com/*/*) url="${url#https://github.com/}"; owner="${url%%/*}"; repo="${url#*/}"; repo="${repo%.git}" ;; *) err 'Expected https://github.com/OWNER/REPO'; return 2 ;; esac
-  case "$owner/$repo" in */*/*|/*|*/|*' '*) err 'Invalid repository URL'; return 2 ;; esac
   for f in gh jq base64 tr find mktemp mkdir rm basename; do command -v "$f" >/dev/null 2>&1 || { err "Missing command: $f"; return 1; }; done
   if [ "$mode" = unzip ]; then command -v unzip >/dev/null 2>&1 || { err 'Install unzip for ZIP mode'; return 1; }; fi
   gh auth status >/dev/null 2>&1 || { err 'GitHub authentication failed; run gh auth login'; return 1; }
+  case "$target" in
+    https://github.com/*/*)
+      target="${target#https://github.com/}"
+      owner="${target%%/*}"
+      repo="${target#*/}"
+      repo="${repo%.git}"
+      ;;
+    */*)
+      owner="${target%%/*}"
+      repo="${target#*/}"
+      repo="${repo%.git}"
+      case "$repo" in */*) err 'Use OWNER/REPO, not more than one slash'; return 2 ;; esac
+      ;;
+    *)
+      current_user="$(gh api user --jq '.login' 2>&1)" || { err "Could not determine authenticated GitHub account: $current_user"; return 1; }
+      owner="$current_user"
+      repo="${target%.git}"
+      ;;
+  esac
+  case "$owner" in ''|*[!A-Za-z0-9-]*|[-]*) err 'Invalid GitHub owner'; return 2 ;; esac
+  case "$repo" in ''|[-.]*|*[!A-Za-z0-9_.-]*|*..*) err 'Invalid repository name'; return 2 ;; esac
   info="$(gh api "repos/$owner/$repo" --jq '[.default_branch,.permissions.push] | @tsv' 2>&1)" || { err "$info"; return 1; }
   branch="${info%%$'\t'*}"
   [ -n "$branch" ] || { err 'Could not determine default branch'; return 1; }
